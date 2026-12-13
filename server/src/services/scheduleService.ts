@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { prisma } from "../lib/prisma.js";
 import { cairoDateOnly, cairoWallTimeToUtc, toCairoDateStr, toCairoTimeStr } from "../lib/time.js";
 import { recordAudit } from "../lib/auditLog.js";
@@ -43,6 +44,63 @@ export async function createSession(input: {
   });
   await recomputeWindowIfCodeExists(input.doctorId, dateOnly);
   return session;
+}
+
+/** Calendar dates from `startDate` to `untilDate` (inclusive), 7 days apart, as YYYY-MM-DD. */
+export function weeklyDates(startDate: string, untilDate: string): string[] {
+  const [y, m, d] = startDate.split("-").map(Number);
+  const dates: string[] = [];
+  for (let i = 0; ; i++) {
+    const date = new Date(Date.UTC(y, m - 1, d + 7 * i)).toISOString().slice(0, 10);
+    if (date > untilDate) break;
+    dates.push(date);
+  }
+  return dates;
+}
+
+export async function createWeeklySessions(
+  input: Parameters<typeof createSession>[0],
+  untilDate: string
+) {
+  const seriesId = randomUUID();
+  const rows = weeklyDates(input.date, untilDate).map((date) => {
+    const { dateOnly, start, end } = toUtcRange(date, input.startTime, input.endTime);
+    return {
+      date: dateOnly,
+      type: input.type,
+      title: input.title,
+      groupName: input.groupName ?? null,
+      start,
+      end,
+      location: input.location,
+      doctorId: input.doctorId,
+      seriesId,
+    };
+  });
+
+  await prisma.session.createMany({ data: rows });
+  for (const row of rows) {
+    await recomputeWindowIfCodeExists(input.doctorId, row.date);
+  }
+  return { seriesId, count: rows.length };
+}
+
+/**
+ * Removes the series' sessions on or after `fromDate`. Locked ones (attendance
+ * already recorded) are kept, same as a schedule re-import would keep them.
+ */
+export async function deleteSeriesFrom(seriesId: string, fromDate: string) {
+  const sessions = await prisma.session.findMany({
+    where: { seriesId, date: { gte: cairoDateOnly(fromDate) }, locked: false },
+    select: { id: true, doctorId: true, date: true },
+  });
+  if (sessions.length === 0) return 0;
+
+  await prisma.session.deleteMany({ where: { id: { in: sessions.map((s) => s.id) } } });
+  for (const s of sessions) {
+    await recomputeWindowIfCodeExists(s.doctorId, s.date);
+  }
+  return sessions.length;
 }
 
 export async function updateSession(

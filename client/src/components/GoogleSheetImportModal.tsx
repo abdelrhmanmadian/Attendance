@@ -95,7 +95,8 @@ export default function GoogleSheetImportModal({ onClose, onImported }: { onClos
           <>
             <p className="text-sm text-slate-500 mb-4">
               Fetching a sheet <strong>replaces every not-yet-happened session</strong>, same as the Excel import.
-              Sessions already in the past, or that already have attendance recorded, are never touched. The sheet
+              Sessions already in the past, that already have attendance recorded, or that you added as weekly
+              sessions are never touched. The sheet
               needs the same 8 columns as the Excel template (Date, Type, Title, Group, Start Time, End Time,
               Location, Doctor Name), and must be shared with your Google service account (Viewer access is enough).
             </p>

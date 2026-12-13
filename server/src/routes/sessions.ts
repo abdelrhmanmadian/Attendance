@@ -5,10 +5,18 @@ import {
   createSessionSchema,
   updateSessionSchema,
   deleteSessionSchema,
+  deleteSeriesSchema,
   listSessionsQuerySchema,
 } from "../validators/session.js";
 import { cairoDateOnly } from "../lib/time.js";
-import { createSession, updateSession, deleteSession, LockedSessionError } from "../services/scheduleService.js";
+import {
+  createSession,
+  createWeeklySessions,
+  updateSession,
+  deleteSession,
+  deleteSeriesFrom,
+  LockedSessionError,
+} from "../services/scheduleService.js";
 import { recordAudit } from "../lib/auditLog.js";
 
 export const sessionsRouter = Router();
@@ -46,7 +54,21 @@ sessionsRouter.post("/", async (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: "INVALID_INPUT", message: parsed.error.issues[0]?.message });
   }
-  const session = await createSession(parsed.data);
+
+  const { repeatWeeklyUntil, ...input } = parsed.data;
+  if (repeatWeeklyUntil) {
+    const { seriesId, count } = await createWeeklySessions(input, repeatWeeklyUntil);
+    await recordAudit({
+      managerId: req.session.managerId!,
+      action: "CREATE_SESSION_SERIES",
+      entity: `SessionSeries:${seriesId}`,
+      newValue: { ...input, repeatWeeklyUntil, count },
+      note: `Added weekly session ${input.title}: ${count} week(s) from ${input.date} to ${repeatWeeklyUntil}`,
+    });
+    return res.status(201).json({ seriesId, count });
+  }
+
+  const session = await createSession(input);
   await recordAudit({
     managerId: req.session.managerId!,
     action: "CREATE_SESSION",
@@ -72,6 +94,21 @@ sessionsRouter.patch("/:id", async (req, res) => {
     }
     throw err;
   }
+});
+
+sessionsRouter.delete("/series/:seriesId", async (req, res) => {
+  const parsed = deleteSeriesSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: "INVALID_INPUT", message: parsed.error.issues[0]?.message });
+  }
+  const deleted = await deleteSeriesFrom(req.params.seriesId, parsed.data.fromDate);
+  await recordAudit({
+    managerId: req.session.managerId!,
+    action: "DELETE_SESSION_SERIES",
+    entity: `SessionSeries:${req.params.seriesId}`,
+    note: `Removed ${deleted} weekly session(s) from ${parsed.data.fromDate} onward`,
+  });
+  res.json({ deleted });
 });
 
 sessionsRouter.delete("/:id", async (req, res) => {

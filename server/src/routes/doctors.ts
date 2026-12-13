@@ -3,6 +3,7 @@ import { prisma } from "../lib/prisma.js";
 import { requireManager } from "../middleware/auth.js";
 import { createDoctorSchema, updateDoctorSchema } from "../validators/doctor.js";
 import { recordAudit } from "../lib/auditLog.js";
+import { todayCairoDateOnly } from "../lib/time.js";
 
 export const doctorsRouter = Router();
 doctorsRouter.use(requireManager);
@@ -46,9 +47,18 @@ doctorsRouter.patch("/:id", async (req, res) => {
     return res.status(404).json({ error: "NOT_FOUND" });
   }
 
-  const doctor = await prisma.doctor.update({
-    where: { id: existing.id },
-    data: parsed.data,
+  const removing = parsed.data.active === false && existing.active;
+
+  // Removing a doctor takes them off the schedule from today on. Past
+  // sessions and any session with attendance already recorded are kept, so
+  // reports and history still show who taught what.
+  const [doctor, removedSessions] = await prisma.$transaction(async (tx) => {
+    const updated = await tx.doctor.update({ where: { id: existing.id }, data: parsed.data });
+    if (!removing) return [updated, 0] as const;
+    const { count } = await tx.session.deleteMany({
+      where: { doctorId: existing.id, date: { gte: todayCairoDateOnly() }, locked: false },
+    });
+    return [updated, count] as const;
   });
 
   const action =
@@ -60,8 +70,10 @@ doctorsRouter.patch("/:id", async (req, res) => {
     entity: `Doctor:${doctor.id}`,
     oldValue: existing,
     newValue: doctor,
-    note: `Updated doctor ${doctor.name}`,
+    note: removing
+      ? `Removed doctor ${doctor.name} and ${removedSessions} upcoming session(s) from the schedule`
+      : `Updated doctor ${doctor.name}`,
   });
 
-  res.json(doctor);
+  res.json({ ...doctor, removedSessions });
 });

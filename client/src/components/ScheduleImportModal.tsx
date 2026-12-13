@@ -106,7 +106,8 @@ export default function ScheduleImportModal({ onClose, onImported }: { onClose: 
           <>
             <p className="text-sm text-slate-500 mb-4">
               Uploading a new file <strong>replaces every not-yet-happened session</strong>. Sessions already in
-              the past, or that already have attendance recorded, are never touched.
+              the past, that already have attendance recorded, or that you added as weekly sessions are never
+              touched.
             </p>
 
             <div className="flex flex-wrap gap-3 mb-4">

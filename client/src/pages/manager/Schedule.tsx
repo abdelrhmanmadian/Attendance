@@ -21,12 +21,14 @@ interface SessionRow {
   location: string;
   doctorId: string;
   locked: boolean;
+  seriesId: string | null;
   doctor: Doctor;
 }
 
 interface MergedRow {
   key: string;
   ids: string[];
+  seriesIds: string[];
   type: string;
   title: string;
   groups: string[];
@@ -35,6 +37,17 @@ interface MergedRow {
   location: string;
   doctorName: string;
   locked: boolean;
+}
+
+const DEFAULT_REPEAT_WEEKS = 15;
+
+function addDays(dateStr: string, days: number) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+function weekdayName(dateStr: string) {
+  return new Date(`${dateStr}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", timeZone: "UTC" });
 }
 
 const emptyForm = {
@@ -64,11 +77,13 @@ function mergeSessionsForDisplay(sessions: SessionRow[]): MergedRow[] {
     if (existing) {
       existing.ids.push(s.id);
       if (s.groupName && !existing.groups.includes(s.groupName)) existing.groups.push(s.groupName);
+      if (s.seriesId && !existing.seriesIds.includes(s.seriesId)) existing.seriesIds.push(s.seriesId);
       existing.locked = existing.locked || s.locked;
     } else {
       byKey.set(key, {
         key,
         ids: [s.id],
+        seriesIds: s.seriesId ? [s.seriesId] : [],
         type: s.type,
         title: s.title,
         groups: s.groupName ? [s.groupName] : [],
@@ -90,7 +105,10 @@ export default function Schedule() {
   const [form, setForm] = useState(emptyForm);
   const [editingIds, setEditingIds] = useState<string[] | null>(null);
   const [creating, setCreating] = useState(false);
+  const [repeatWeekly, setRepeatWeekly] = useState(false);
+  const [repeatUntil, setRepeatUntil] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [showImport, setShowImport] = useState(false);
   const [showPdfImport, setShowPdfImport] = useState(false);
@@ -132,12 +150,16 @@ export default function Schedule() {
   function startCreate() {
     setEditingIds(null);
     setCreating(true);
+    setRepeatWeekly(false);
+    setRepeatUntil(addDays(selectedDate, 7 * (DEFAULT_REPEAT_WEEKS - 1)));
+    setNotice(null);
     setForm({ ...emptyForm, date: selectedDate });
   }
 
   function cancelEdit() {
     setEditingIds(null);
     setCreating(false);
+    setRepeatWeekly(false);
     setForm({ ...emptyForm, date: selectedDate });
   }
 
@@ -145,12 +167,24 @@ export default function Schedule() {
     e.preventDefault();
     if (!editingIds && !creating) return;
     setError(null);
+    setNotice(null);
 
     if (creating) {
       try {
-        await api.post("/sessions", { ...form, groupName: form.groupName || undefined });
+        const created = await api.post<{ count?: number }>("/sessions", {
+          ...form,
+          groupName: form.groupName || undefined,
+          repeatWeeklyUntil: repeatWeekly ? repeatUntil : undefined,
+        });
+        if (repeatWeekly) {
+          setNotice(
+            `Added ${created.count} weekly session(s): every ${weekdayName(form.date)} from ${form.date} to ${repeatUntil}.`
+          );
+        }
+        const addedOn = form.date;
         cancelEdit();
-        await loadSessions();
+        if (addedOn === selectedDate) await loadSessions();
+        else setSelectedDate(addedOn);
       } catch (err) {
         setError(err instanceof ApiError ? err.message : "Failed to add session.");
       }
@@ -210,6 +244,30 @@ export default function Schedule() {
         return;
       }
       setError(err instanceof ApiError ? err.message : "Failed to delete session.");
+    }
+  }
+
+  async function handleDeleteSeries(row: MergedRow) {
+    if (
+      !window.confirm(
+        `Delete "${row.title}" for ${row.doctorName} on ${selectedDate} and every ${weekdayName(selectedDate)} after it?\n\n` +
+          `Earlier weeks, and any week that already has attendance recorded, are kept.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    try {
+      let deleted = 0;
+      for (const seriesId of row.seriesIds) {
+        const res = await api.delete<{ deleted: number }>(`/sessions/series/${seriesId}`, { fromDate: selectedDate });
+        deleted += res.deleted;
+      }
+      setNotice(`Removed ${deleted} weekly session(s).`);
+      await loadSessions();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to delete weekly sessions.");
     }
   }
 
@@ -287,8 +345,47 @@ export default function Schedule() {
       {(editingIds || creating) && (
         <form onSubmit={handleSubmit} className="bg-white border border-slate-200 rounded-lg p-4 mb-6 grid grid-cols-2 sm:grid-cols-4 gap-3">
           <p className="col-span-2 sm:col-span-4 text-sm font-medium text-slate-600">
-            {creating ? `New session on ${selectedDate}` : "Edit session"}
+            {creating ? "New session" : "Edit session"}
           </p>
+          {creating && (
+            <div className="col-span-2 sm:col-span-4 flex flex-wrap items-center gap-3">
+              <label className="text-sm text-slate-600">
+                Date{" "}
+                <input
+                  type="date"
+                  value={form.date}
+                  onChange={(e) => {
+                    const date = e.target.value;
+                    setForm({ ...form, date });
+                    if (date && repeatUntil < date) setRepeatUntil(addDays(date, 7 * (DEFAULT_REPEAT_WEEKS - 1)));
+                  }}
+                  required
+                  className="ml-1 rounded border border-slate-300 px-3 py-2"
+                />
+              </label>
+              <label className="flex items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={repeatWeekly}
+                  onChange={(e) => setRepeatWeekly(e.target.checked)}
+                />
+                Repeat every {form.date ? weekdayName(form.date) : "week"}
+              </label>
+              {repeatWeekly && (
+                <label className="text-sm text-slate-600">
+                  until{" "}
+                  <input
+                    type="date"
+                    value={repeatUntil}
+                    min={form.date}
+                    onChange={(e) => setRepeatUntil(e.target.value)}
+                    required
+                    className="ml-1 rounded border border-slate-300 px-3 py-2"
+                  />
+                </label>
+              )}
+            </div>
+          )}
           <input
             value={form.title}
             onChange={(e) => setForm({ ...form, title: e.target.value })}
@@ -360,6 +457,7 @@ export default function Schedule() {
         </form>
       )}
       {error && <div className="mb-4 text-sm text-red-600 bg-red-50 rounded p-2">{error}</div>}
+      {notice && <div className="mb-4 text-sm text-green-700 bg-green-50 rounded p-2">{notice}</div>}
 
       {loading ? (
         <p className="text-slate-500">Loading...</p>
@@ -386,6 +484,9 @@ export default function Schedule() {
                   <td className="px-3 py-2">{row.type}</td>
                   <td className="px-3 py-2">
                     {row.title}
+                    {row.seriesIds.length > 0 && (
+                      <span className="ml-2 text-xs text-blue-600 font-medium">weekly</span>
+                    )}
                     {row.locked && <span className="ml-2 text-xs text-amber-600 font-medium">locked</span>}
                   </td>
                   <td className="px-3 py-2">{row.groups.length > 0 ? row.groups.join(", ") : "—"}</td>
@@ -398,6 +499,11 @@ export default function Schedule() {
                     <button onClick={() => handleDelete(row)} className="text-red-600 hover:underline">
                       Delete
                     </button>
+                    {row.seriesIds.length > 0 && (
+                      <button onClick={() => handleDeleteSeries(row)} className="text-red-600 hover:underline ml-3">
+                        Delete all weeks
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}

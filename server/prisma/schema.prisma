@@ -51,11 +51,15 @@ model Session {
   doctorId  String
   doctor    Doctor   @relation(fields: [doctorId], references: [id])
   locked    Boolean  @default(false) // true once attendance exists against this doctor/day
+  // Shared by every copy of a session added with "repeat every week", so the
+  // series can be removed together and survives a schedule re-import.
+  seriesId  String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([date])
   @@index([doctorId, date])
+  @@index([seriesId])
 }
 
 model Code {

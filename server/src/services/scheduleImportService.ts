@@ -39,8 +39,10 @@ export async function commitScheduleImport(rows: ImportRow[], managerId: string)
   const today = todayCairoDateOnly();
 
   const result = await prisma.$transaction(async (tx) => {
+    // Weekly sessions added by hand (seriesId set) aren't part of any
+    // imported timetable, so a re-import must not wipe them.
     const deleted = await tx.session.deleteMany({
-      where: { date: { gte: today }, locked: false },
+      where: { date: { gte: today }, locked: false, seriesId: null },
     });
     const created = await tx.session.createMany({ data: sessionsData });
     return { deletedCount: deleted.count, createdCount: created.count };

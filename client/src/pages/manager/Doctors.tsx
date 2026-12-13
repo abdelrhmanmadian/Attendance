@@ -42,8 +42,22 @@ export default function Doctors() {
   }
 
   async function toggleActive(doctor: Doctor) {
-    await api.patch(`/doctors/${doctor.id}`, { active: !doctor.active });
-    await load();
+    if (
+      doctor.active &&
+      !window.confirm(
+        `Remove ${doctor.name}?\n\nTheir sessions from today onward will also be deleted from the schedule. ` +
+          `Past attendance is kept. Restoring them later won't bring the deleted sessions back.`
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    try {
+      await api.patch(`/doctors/${doctor.id}`, { active: !doctor.active });
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to update doctor.");
+    }
   }
 
   return (
@@ -72,7 +86,7 @@ export default function Doctors() {
 
       <label className="flex items-center gap-2 text-sm text-slate-600 mb-3">
         <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />
-        Show deactivated doctors
+        Show removed doctors
       </label>
 
       {loading ? (
@@ -91,7 +105,7 @@ export default function Doctors() {
                 onClick={() => toggleActive(d)}
                 className={`text-sm font-medium ${d.active ? "text-red-600" : "text-green-600"}`}
               >
-                {d.active ? "Deactivate" : "Reactivate"}
+                {d.active ? "Remove" : "Restore"}
               </button>
             </li>
           ))}
